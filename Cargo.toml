@@ -31,6 +31,10 @@ smol = "2.0"
 smol-macros = "0.1"
 tokio-test = "0.4"
 
+# For the real-time priorities of tests/priority_inversion.rs.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+
 [features]
 default = ["async-actor"]
 async-actor = ["dep:async-channel"]
