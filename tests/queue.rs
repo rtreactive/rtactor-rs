@@ -9,7 +9,8 @@ use rtactor::{
     DummyBehavior, Error, Message, MpscDispatcher, ProcessContext,
 };
 use std::mem::size_of;
-use std::sync::Arc;
+use std::panic::{RefUnwindSafe, UnwindSafe};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -216,6 +217,21 @@ fn a_mailbox_that_waits_gets_a_message_sent_later(
     let_assert!(Ok(Ok(())) = sender.join());
 }
 
+/// A receiver is woken where it waits, not where it waited before.
+#[test]
+fn a_mailbox_that_moved_to_another_thread_gets_a_message_there() {
+    let mut mailbox = ActiveMailbox::new(1);
+    let addr = mailbox.addr();
+    let_assert!(Err(Error::Timeout) = mailbox.wait_message_for(Duration::from_millis(1)));
+
+    let receiver = thread::spawn(move || mailbox.wait_message_for(TIMEOUT));
+    thread::sleep(Duration::from_millis(50));
+    let_assert!(Ok(()) = send_notification(&addr, 7u8));
+
+    let_assert!(Ok(Ok(Message::Notification(notification))) = receiver.join());
+    assert!(notification.data.downcast_ref::<u8>() == Some(&7));
+}
+
 #[test]
 fn the_messages_left_are_dropped_with_the_mailbox() {
     let witness = Arc::new(());
@@ -243,6 +259,36 @@ fn the_messages_left_are_dropped_with_the_dispatcher() {
 
     assert!(Arc::strong_count(&witness) == 1);
     assert!(addr.is_valid());
+}
+
+/// Sends to an address when it is dropped, as a message may that holds a guard of its sender.
+struct SendsWhenDropped(Addr);
+
+impl Drop for SendsWhenDropped {
+    fn drop(&mut self) {
+        let _ = send_notification(&self.0, ());
+    }
+}
+
+/// A queue that dropped a message while it holds a lock would never return from this.
+#[test]
+fn a_message_may_send_to_its_own_queue_when_it_is_dropped() {
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mailbox = ActiveMailbox::new(1);
+        let addr = mailbox.addr();
+        let_assert!(Ok(()) = send_notification(&addr, SendsWhenDropped(addr.clone())));
+        // Refused by the full queue and dropped by the send.
+        let refused = send_notification(&addr, SendsWhenDropped(addr.clone()));
+        let_assert!(Err(Error::QueueFull) = refused);
+        // Left in the queue and dropped with the mailbox.
+        drop(mailbox);
+        let unreachable = send_notification(&addr, SendsWhenDropped(addr.clone()));
+        let_assert!(Err(Error::AddrUnreachable) = unreachable);
+        let _ = done_tx.send(());
+    });
+
+    let_assert!(Ok(()) = done_rx.recv_timeout(TIMEOUT));
 }
 
 #[test]
@@ -296,4 +342,16 @@ fn a_mailbox_of_size_zero_takes_a_message_while_it_waits() {
 fn an_address_and_a_message_keep_their_size() {
     assert!(size_of::<Addr>() <= 32);
     assert!(size_of::<Message>() <= 56);
+}
+
+fn is_shared_between_threads<T: Send + Sync + UnwindSafe + RefUnwindSafe>() {}
+fn moves_to_another_thread<T: Send>() {}
+
+/// What the compiler derives from the queue inside an address: a change of the queue that
+/// takes one of these away breaks the code of a user.
+#[test]
+fn an_address_is_shared_between_threads_and_a_receiver_moves_to_another() {
+    is_shared_between_threads::<Addr>();
+    moves_to_another_thread::<ActiveMailbox>();
+    moves_to_another_thread::<mpsc_dispatcher::Builder>();
 }

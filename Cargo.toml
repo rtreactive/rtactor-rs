@@ -17,6 +17,10 @@ rtactor-macros = { version="0.6.0", path = "rtactor-macros" }
 smol = { version = "2.0",  optional = true }
 tokio = { version = "1.46", features = ["time", "macros", "rt-multi-thread"], optional = true }
 
+# For the mutex with priority inheritance of the queue.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.169"
+
 [dev-dependencies]
 approx = "0.5"
 assert2 = "0.3"
@@ -30,10 +34,6 @@ rstest = ">=0.15, <= 0.25"
 smol = "2.0"
 smol-macros = "0.1"
 tokio-test = "0.4"
-
-# For the real-time priorities of tests/priority_inversion.rs.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-libc = "0.2"
 
 [features]
 default = ["async-actor"]

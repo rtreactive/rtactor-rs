@@ -1,8 +1,8 @@
 use super::actor::{self, Message, RequestId};
+use crate::queue::{self, TrySendError};
 use crate::Request;
 use std::boxed::Box;
 use std::collections::LinkedList;
-use std::sync::mpsc;
 use std::time::Duration;
 
 ////////////////////////////// public types /////////////////////////////////////
@@ -10,8 +10,8 @@ use std::time::Duration;
 /// Actor that has it own message queue and manage actively how to wait on it.
 pub struct ActiveMailbox {
     id: actor::ActorId,
-    rx: mpsc::Receiver<Message>,
-    tx: mpsc::SyncSender<Message>,
+    rx: queue::Receiver<Message>,
+    tx: queue::Sender<Message>,
     last_request_id: RequestId,
     /// list to store messages popped from rx but not consumed because of filtered receive.
     message_list: LinkedList<Message>,
@@ -44,7 +44,7 @@ pub trait SyncAccessor {
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveAddr {
     id: actor::ActorId,
-    tx: mpsc::SyncSender<Message>,
+    tx: queue::Sender<Message>,
 }
 
 ////////////////////////////// public macros /////////////////////////////////////
@@ -110,8 +110,11 @@ macro_rules! define_sync_accessor{
 ////////////////////////////// public impl's /////////////////////////////////////
 impl ActiveMailbox {
     /// Create an active actor with a given maximum queue.
+    ///
+    /// With a `queue_size` of 0 the mailbox is a rendezvous: it takes one message while it
+    /// waits for one, and is full otherwise.
     pub fn new(queue_size: usize) -> ActiveMailbox {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Message>(queue_size);
+        let (tx, rx) = queue::channel::<Message>(queue_size);
         ActiveMailbox {
             id: actor::generate_actor_id(),
             rx,
@@ -146,11 +149,7 @@ impl ActiveMailbox {
             return Result::Ok(message);
         }
 
-        match self.rx.try_recv() {
-            Ok(message) => Ok(message),
-            Err(mpsc::TryRecvError::Empty) => Err(actor::Error::NoMessage),
-            Err(mpsc::TryRecvError::Disconnected) => Err(actor::Error::BrokenReceive),
-        }
+        self.rx.try_recv().ok_or(actor::Error::NoMessage)
     }
 
     /// Wait indefinitely for a message.
@@ -165,14 +164,8 @@ impl ActiveMailbox {
             return Result::Ok(message);
         }
 
-        // wait in mpsc queue
-        match self.rx.recv_timeout(timeout) {
-            Ok(message) => Result::Ok(message),
-            Err(err) => Result::Err(match err {
-                mpsc::RecvTimeoutError::Disconnected => actor::Error::BrokenReceive,
-                mpsc::RecvTimeoutError::Timeout => actor::Error::Timeout,
-            }),
-        }
+        // wait in the queue
+        self.rx.recv_timeout(timeout).ok_or(actor::Error::Timeout)
     }
 
     /// Send notification.
@@ -209,12 +202,12 @@ impl ActiveMailbox {
         dst.receive_request(&self.addr(), request_id, request_data);
 
         loop {
-            // wait in mpsc queue
+            // wait in the queue
             // TODO use until
             let result = self.rx.recv_timeout(timeout);
 
             match result {
-                Ok(actor::Message::Response(response)) => match response.result {
+                Some(actor::Message::Response(response)) => match response.result {
                     Ok(data) => match data.downcast::<TResponse>() {
                         Ok(out) => {
                             if response.request_id == request_id {
@@ -237,14 +230,11 @@ impl ActiveMailbox {
                         return Err(err.error);
                     }
                 },
-                Ok(msg) => {
+                Some(msg) => {
                     self.message_list.push_back(msg);
                     continue;
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(actor::Error::BrokenReceive);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+                None => {
                     return Err(actor::Error::Timeout);
                 }
             }
@@ -273,8 +263,8 @@ impl ActiveAddr {
         match self.tx.try_send(datagram) {
             Ok(_) => Result::Ok(()),
             Err(err) => Result::Err(match err {
-                mpsc::TrySendError::Full(_) => actor::Error::QueueFull,
-                mpsc::TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
+                TrySendError::Full(_) => actor::Error::QueueFull,
+                TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
             }),
         }
     }
@@ -291,10 +281,8 @@ impl ActiveAddr {
 
         if let Err(err) = self.tx.try_send(message) {
             let (actor_err, returned_message) = match err {
-                mpsc::TrySendError::Full(a_message) => (actor::Error::QueueFull, a_message),
-                mpsc::TrySendError::Disconnected(a_message) => {
-                    (actor::Error::AddrUnreachable, a_message)
-                }
+                TrySendError::Full(a_message) => (actor::Error::QueueFull, a_message),
+                TrySendError::Disconnected(a_message) => (actor::Error::AddrUnreachable, a_message),
             };
             if let Message::Request(request) = returned_message {
                 let _ = src.receive_err_response(
@@ -323,8 +311,8 @@ impl ActiveAddr {
         match self.tx.try_send(actor::Message::Response(response)) {
             Ok(_) => Result::Ok(()),
             Err(err) => Result::Err(match err {
-                mpsc::TrySendError::Full(_) => actor::Error::QueueFull,
-                mpsc::TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
+                TrySendError::Full(_) => actor::Error::QueueFull,
+                TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
             }),
         }
     }
@@ -350,8 +338,8 @@ impl ActiveAddr {
         match self.tx.try_send(actor::Message::Response(response)) {
             Ok(_) => Result::Ok(()),
             Err(err) => Result::Err(match err {
-                mpsc::TrySendError::Full(_) => actor::Error::QueueFull,
-                mpsc::TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
+                TrySendError::Full(_) => actor::Error::QueueFull,
+                TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
             }),
         }
     }

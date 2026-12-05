@@ -1,4 +1,7 @@
-//! Dispatcher implementation based on std::sync::mpsc::sync_channel.
+//! Dispatcher implementation with a bounded queue of many senders and one receiver.
+//!
+//! The queue is not `std::sync::mpsc::sync_channel`: a dispatcher at a real-time priority
+//! does not wait for a sender of a lower priority that is not running.
 //!
 //! A Builder is used to construct the dispatcher and it allows to use
 //! this class with different way of starting a thread (like with the
@@ -12,13 +15,13 @@
 
 use crate::actor::{self, ActorId, NonBoxedErrorStatus};
 use crate::dispatcher::Dispatcher;
+use crate::queue;
 use crate::reactive::{
     InstantSource, InternalInstant, MessageAndDstId, ReactiveAddr, TimeoutScheduler,
 };
 use crate::{dispatcher, Addr, Behavior, Instant, Message, ProcessContext};
 
 use std::ops::ControlFlow;
-use std::sync::mpsc;
 use std::time::Duration;
 use std::vec::Vec;
 use std::{thread, time};
@@ -28,21 +31,21 @@ use std::{thread, time};
 /// The proper way to construct it is to use Builder.
 pub struct MpscDispatcher {
     disp_actor_id: ActorId,
-    rx: mpsc::Receiver<MessageAndDstId>,
-    pub(crate) tx: mpsc::SyncSender<MessageAndDstId>,
+    rx: queue::Receiver<MessageAndDstId>,
+    pub(crate) tx: queue::Sender<MessageAndDstId>,
     reactive_list: Vec<(ActorId, Box<dyn Behavior>)>,
 }
 
 // Allows to build a MpscDispatcher.
 pub struct Builder {
     disp_actor_id: ActorId,
-    rx: mpsc::Receiver<MessageAndDstId>,
-    tx: mpsc::SyncSender<MessageAndDstId>,
+    rx: queue::Receiver<MessageAndDstId>,
+    tx: queue::Sender<MessageAndDstId>,
 }
 
 impl Builder {
     pub fn new(queue_size: usize) -> Builder {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<MessageAndDstId>(queue_size);
+        let (tx, rx) = queue::channel::<MessageAndDstId>(queue_size);
         Builder {
             disp_actor_id: actor::generate_actor_id(),
             rx,
@@ -58,8 +61,8 @@ impl Builder {
         self,
     ) -> (
         ActorId,
-        mpsc::Receiver<MessageAndDstId>,
-        mpsc::SyncSender<MessageAndDstId>,
+        queue::Receiver<MessageAndDstId>,
+        queue::Sender<MessageAndDstId>,
     ) {
         (self.disp_actor_id, self.rx, self.tx)
     }
@@ -171,7 +174,7 @@ impl MpscDispatcher {
 
     fn drop_queued_messages(&mut self) {
         // Drop all message in queue.
-        while let Ok(msg_and_id) = self.rx.try_recv() {
+        while let Some(msg_and_id) = self.rx.try_recv() {
             if let Message::Request(request) = msg_and_id.message {
                 let _ = request.src.receive_err_response(
                     request.id,
@@ -275,9 +278,8 @@ impl MpscDispatcher {
     /// Return if the message was processed and if stop asked.
     pub(crate) fn try_process_message(&mut self, context: &mut ProcessContext) -> (bool, bool) {
         match self.rx.try_recv() {
-            Ok(message_and_id) => (true, self.process_current_message(context, message_and_id)),
-            Err(mpsc::TryRecvError::Empty) => (false, false),
-            Err(mpsc::TryRecvError::Disconnected) => (false, true), // TODO respond ActorDisappeared
+            Some(message_and_id) => (true, self.process_current_message(context, message_and_id)),
+            None => (false, false),
         }
     }
 
@@ -290,12 +292,11 @@ impl MpscDispatcher {
         timeout: Duration,
     ) -> (bool, bool) {
         match self.rx.recv_timeout(timeout) {
-            Ok(message_and_id) => {
+            Some(message_and_id) => {
                 let stop = self.process_current_message(context, message_and_id);
                 (true, stop)
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => (false, true),
-            Err(mpsc::RecvTimeoutError::Timeout) => (false, false),
+            None => (false, false),
         }
     }
 }

@@ -6,6 +6,7 @@
     "automock",
     "confs",
     "datagram",
+    "Deque",
     "disp",
     "foobar",
     "libc",
@@ -13,10 +14,12 @@
     "millis",
     "mockall",
     "mpsc",
+    "mutexattr",
     "nocapture",
     "notif",
     "oorandom",
     "ordonnancer",
+    "PRIO",
     "prng",
     "Proc",
     "pthread",
@@ -27,9 +30,14 @@
     "rtactor",
     "SCHED",
     "sched",
+    "setprotocol",
     "setschedparam",
     "smol",
-    "struct"
+    "struct",
+    "Uninit",
+    "uninit",
+    "unpark",
+    "unparks"
   ],
   "ignorePaths": [
     "target/**"

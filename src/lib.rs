@@ -235,6 +235,7 @@ extern crate self as rtactor;
 
 mod active;
 mod actor;
+mod queue;
 mod reactive;
 
 #[cfg(feature = "mockall")]

@@ -1,8 +1,5 @@
 //! Type of actors where messages handled by a dispatcher and that call the actor to process them.
 
-// TODO use lock-free mpsc
-// see https://docs.rs/crossbeam/0.3.2/crossbeam/index.html
-
 // TODO use lock-free pool:
 // https://docs.rs/heapless/0.5.5/heapless/pool/index.html
 
@@ -12,6 +9,7 @@ use crate::actor;
 use crate::actor::AddrKind;
 use crate::actor::{ActorId, Message, RequestId};
 use crate::mpsc_dispatcher::MpscDispatcher;
+use crate::queue::{self, TrySendError};
 
 use std::boxed::Box;
 
@@ -19,7 +17,6 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Add;
 use std::ops::ControlFlow;
-use std::sync::mpsc;
 
 use std::time;
 use std::time::Duration;
@@ -40,7 +37,7 @@ pub trait Behavior {
 
 /// An way to interact with the dispatcher that is only valid during `Behavior::process_message()`.
 pub struct ProcessContext<'a> {
-    tx: mpsc::SyncSender<MessageAndDstId>,
+    tx: queue::Sender<MessageAndDstId>,
     pub(crate) own_actor_id: actor::ActorId,
     request_id_counter: RequestId,
     instant_source: &'a dyn InstantSource,
@@ -101,7 +98,7 @@ impl Behavior for DummyBehavior {
 /// An address pointing to an actor that "reacts" (is called) when a message is received.
 #[derive(Debug, Clone)]
 pub(crate) struct ReactiveAddr {
-    tx: mpsc::SyncSender<MessageAndDstId>,
+    tx: queue::Sender<MessageAndDstId>,
     pub dst_id: actor::ActorId,
 }
 
@@ -420,7 +417,7 @@ impl InternalInstant {
 }
 
 impl ReactiveAddr {
-    pub(crate) fn new(tx: mpsc::SyncSender<MessageAndDstId>, dst_id: actor::ActorId) -> Self {
+    pub(crate) fn new(tx: queue::Sender<MessageAndDstId>, dst_id: actor::ActorId) -> Self {
         Self { tx, dst_id }
     }
 
@@ -444,8 +441,8 @@ impl ReactiveAddr {
         match self.tx.try_send(message) {
             Ok(_) => Result::Ok(()),
             Err(err) => Result::Err(match err {
-                mpsc::TrySendError::Full(_) => actor::Error::QueueFull,
-                mpsc::TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
+                TrySendError::Full(_) => actor::Error::QueueFull,
+                TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
             }),
         }
     }
@@ -465,8 +462,8 @@ impl ReactiveAddr {
 
         if let Err(err) = self.tx.try_send(message) {
             let (actor_err, returned_data) = match err {
-                mpsc::TrySendError::Full(a_data) => (actor::Error::QueueFull, a_data),
-                mpsc::TrySendError::Disconnected(a_data) => (actor::Error::AddrUnreachable, a_data),
+                TrySendError::Full(a_data) => (actor::Error::QueueFull, a_data),
+                TrySendError::Disconnected(a_data) => (actor::Error::AddrUnreachable, a_data),
             };
             // try to send an error response to himself
             let _ = src.receive_err_response(
@@ -500,8 +497,8 @@ impl ReactiveAddr {
         match self.tx.try_send(message_and_dst_id) {
             Ok(_) => Result::Ok(()),
             Err(err) => Result::Err(match err {
-                mpsc::TrySendError::Full(_) => actor::Error::QueueFull,
-                mpsc::TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
+                TrySendError::Full(_) => actor::Error::QueueFull,
+                TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
             }),
         }
     }
@@ -532,8 +529,8 @@ impl ReactiveAddr {
         match self.tx.try_send(message_and_dst_id) {
             Ok(_) => Result::Ok(()),
             Err(err) => Result::Err(match err {
-                mpsc::TrySendError::Full(_) => actor::Error::QueueFull,
-                mpsc::TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
+                TrySendError::Full(_) => actor::Error::QueueFull,
+                TrySendError::Disconnected(..) => actor::Error::AddrUnreachable,
             }),
         }
     }
@@ -654,7 +651,7 @@ mod tests {
 
     #[test]
     fn size_of_objects() {
-        assert!(mem::size_of::<mpsc::SyncSender<Message>>() <= 16);
+        assert!(mem::size_of::<queue::Sender<Message>>() <= 16);
         assert!(mem::size_of::<Message>() <= 56);
         assert!(mem::size_of::<actor::Request>() <= 56);
         assert!(mem::size_of::<actor::Response>() <= 40);
