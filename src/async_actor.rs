@@ -7,6 +7,14 @@ use std::time::Duration;
 ////////////////////////////// public types /////////////////////////////////////
 
 /// Actor that has it own message queue and manage actively how to wait on it.
+///
+/// Its queue is `async_channel::bounded`, in which a receiver that finds a message half
+/// written tries again without sleeping. That is harmless for a task of an executor at the
+/// default scheduling policy. On an executor thread at a real-time priority it is not: the
+/// thread can spin for as long as a sender of a lower priority is stopped in the middle of a
+/// send, 0.1 s and more on a machine with every processor busy. Poll an `AsyncMailbox` on a
+/// real-time thread only if every thread that sends to it has a real-time priority too.
+/// `ActiveMailbox` and `MpscDispatcher` have a queue without that wait.
 pub struct AsyncMailbox {
     id: actor::ActorId,
     rx: async_channel::Receiver<Message>,

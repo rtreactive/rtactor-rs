@@ -17,6 +17,10 @@ rtactor-macros = { version="0.6.0", path = "rtactor-macros" }
 smol = { version = "2.0",  optional = true }
 tokio = { version = "1.46", features = ["time", "macros", "rt-multi-thread"], optional = true }
 
+# For the mutex with priority inheritance of the queue.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.169"
+
 [dev-dependencies]
 approx = "0.5"
 assert2 = "0.3"

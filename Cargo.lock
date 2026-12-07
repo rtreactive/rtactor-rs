@@ -891,6 +891,7 @@ dependencies = [
  "assert2",
  "async-channel",
  "env_logger",
+ "libc",
  "log",
  "macro_rules_attribute",
  "mockall",
